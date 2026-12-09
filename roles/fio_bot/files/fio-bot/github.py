@@ -22,6 +22,7 @@ def _gh_json(args):
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
         if result.returncode != 0:
             log.warning("gh exited %d: %s", result.returncode, result.stderr.strip())
@@ -33,13 +34,26 @@ def _gh_json(args):
 
 
 def search_existing_issue(repo, alertname):
+    """Return (number, url) of the open alert issue matching alertname, or None."""
     bare_name = re.sub(r"^\*?Alert:\*?\s*", "", alertname).strip()
     bare_name = re.sub(r"\s*—.*$", "", bare_name).strip()
     prefix = f"[ALERT] {bare_name}"
-    issues = _gh_json([
-        "issue", "list", "--repo", repo, "--state", "open",
-        "--label", "alert", "--json", "number,url,title", "--limit", "100",
-    ])
+    issues = _gh_json(
+        [
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--label",
+            "alert",
+            "--json",
+            "number,url,title",
+            "--limit",
+            "100",
+        ]
+    )
     if not issues:
         return None
     for issue in issues:
@@ -49,6 +63,7 @@ def search_existing_issue(repo, alertname):
 
 
 def create_alert_issue(repo, alert_info):
+    """Create a GitHub issue for a firing alert and return (number, url)."""
     title = f"[ALERT] {alert_info['alertname']} — {alert_info['summary']}"
     if len(title) > 256:
         title = title[:253] + "..."
@@ -64,10 +79,8 @@ def create_alert_issue(repo, alert_info):
     )
     if alert_info.get("description"):
         body += f"\n{alert_info['description']}\n"
-    body += (
-        f"\n---\n*Auto-created by FIO Bot at "
-        f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}*\n"
-    )
+    created = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    body += f"\n---\n*Auto-created by FIO Bot at {created}*\n"
 
     labels = f"alert,severity:{alert_info['severity']}"
     if alert_info.get("category") and alert_info["category"] != "unknown":
@@ -77,12 +90,11 @@ def create_alert_issue(repo, alert_info):
     safe_body = body.replace("'", "'\\''")
 
     cmd = (
-        f"gh issue create --repo {repo} "
-        f"--title '{safe_title}' "
-        f"--body '{safe_body}' "
-        f"--label '{labels}'"
+        f"gh issue create --repo {repo} --title '{safe_title}' "
+        # split for line length
+        f"--body '{safe_body}' --label '{labels}'"
     )
-    output, exit_code = execute_command(cmd)
+    output, _ = execute_command(cmd)
 
     url_match = re.search(r"(https://github\.com/\S+/issues/\d+)", output)
     if url_match:
@@ -96,14 +108,16 @@ def create_alert_issue(repo, alert_info):
 
 
 def comment_on_issue(repo, issue_number, comment):
+    """Post comment on a GitHub issue, logging an error if gh fails."""
     safe_comment = comment.replace("'", "'\\''")
-    cmd = f"gh issue comment {issue_number} --repo {repo} " f"--body '{safe_comment}'"
+    cmd = f"gh issue comment {issue_number} --repo {repo} --body '{safe_comment}'"
     output, exit_code = execute_command(cmd)
     if exit_code != 0:
         log.error("Failed to comment on issue #%s: %s", issue_number, output)
 
 
 def ensure_labels(repo, alert_channels):
+    """Create or update the alert, severity and per-category labels in repo."""
     labels = [
         ("alert", "d73a4a", "Auto-created alert investigation"),
         ("severity:critical", "dc3545", "Critical severity alert"),
@@ -115,5 +129,6 @@ def ensure_labels(repo, alert_channels):
     for name, color, desc in labels:
         execute_command(
             f'gh label create "{name}" --color "{color}" '
+            # split for line length
             f'--description "{desc}" --repo {repo} --force'
         )
