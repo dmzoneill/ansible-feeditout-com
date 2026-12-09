@@ -102,16 +102,17 @@ def test_env_overrides_reach_groups(monkeypatch, cfg):
     assert cfg.digest_enabled is True
 
 
-def test_flat_writes_update_group(cfg):
+def test_flat_writes_update_group(cfg, tmp_path):
     """Assigning a flat attribute writes through to the settings group."""
+    personality = str(tmp_path / "personality")
     cfg.alert_channels = {"alerts": "C1"}
     cfg.alert_channel_ids = set(cfg.alert_channels.values())
     cfg.channel_id_to_category = {"C1": "alerts"}
-    cfg.personality_file = "/tmp/personality"
+    cfg.personality_file = personality
     assert cfg.server.alert_channels == {"alerts": "C1"}
     assert cfg.server.alert_channel_ids == {"C1"}
     assert cfg.server.channel_id_to_category == {"C1": "alerts"}
-    assert cfg.runtime.personality_file == "/tmp/personality"
+    assert cfg.runtime.personality_file == personality
 
 
 def test_group_writes_visible_flat(cfg):
@@ -137,14 +138,18 @@ def test_groups_are_within_attribute_limits():
 def test_prompts_keep_their_text(cfg):
     """Prompt builders produce the expected fixed text around config values."""
     system = config.system_prompt(cfg)
-    assert system.startswith("You are FIO Bot, a ChatOps assistant running on a web server called feeditout.\n")
+    assert system.startswith(
+        "You are FIO Bot, a ChatOps assistant running on a web server"
+        # split for line length
+        " called feeditout.\n"
+    )
     assert "8. NEVER predict or assume command output." in system
     assert "gh issue create --repo dmzoneill/ansible-feeditout-com " in system
     assert "The server hostname is feeditout.example.com.\n" in system
     monitoring = config.monitoring_reference(cfg)
-    assert "You have access to Prometheus (http://localhost:9090) and Alertmanager (http://localhost:9093).\n" in (
-        monitoring
-    )
+    expected = "You have access to Prometheus (http://localhost:9090)"
+    expected += " and Alertmanager (http://localhost:9093).\n"
+    assert expected in monitoring
     assert "Available channels: \n" in monitoring
     investigation = config.alert_investigation_prompt(cfg)
     assert investigation.startswith(

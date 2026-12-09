@@ -1,7 +1,7 @@
 """Tests for shell execution, Slack uploads and GitHub issue helpers."""
 
 import importlib
-import subprocess
+from unittest.mock import Mock
 
 import executor
 import github
@@ -31,7 +31,10 @@ def test_execute_command_truncates_long_output():
     assert "(truncated," in output
 
 
-@pytest.mark.parametrize("error", [OSError("missing"), ValueError("bad"), subprocess.SubprocessError("sub")])
+@pytest.mark.parametrize(
+    "error",
+    [OSError("missing"), ValueError("bad"), executor.subprocess.SubprocessError("sub")],
+)
 def test_execute_command_reports_command_errors(monkeypatch, error):
     """OS, value and subprocess errors are returned as '(error: ...)' with -1."""
 
@@ -42,68 +45,87 @@ def test_execute_command_reports_command_errors(monkeypatch, error):
     assert executor.execute_command("anything") == (f"(error: {error})", -1)
 
 
-class FakeSlackClient:
-    """Records files_upload_v2 calls and returns or raises what the test sets."""
+def make_client(response=None, error=None):
+    """Return a fake Slack client whose files_upload_v2 returns response or raises error."""
+    client = Mock()
+    if error is not None:
+        client.files_upload_v2.side_effect = error
+    else:
+        client.files_upload_v2.return_value = response
+    return client
 
-    def __init__(self, response=None, error=None):
-        """Store the canned response or error."""
-        self.response = response
-        self.error = error
-        self.calls = []
 
-    def files_upload_v2(self, **kwargs):
-        """Record the call and return the canned response."""
-        self.calls.append(kwargs)
-        if self.error is not None:
-            raise self.error
-        return self.response
+def upload_calls(client):
+    """Return the keyword arguments of each files_upload_v2 call."""
+    return [call.kwargs for call in client.files_upload_v2.call_args_list]
 
 
 def test_upload_file_from_path(tmp_path):
     """Uploading a path sends the file with its name as default filename and title."""
     target = tmp_path / "report.txt"
     target.write_text("data")
-    client = FakeSlackClient({"ok": True})
+    client = make_client({"ok": True})
     assert executor.upload_file(client, "C1", "t1", file_path=str(target)) == "uploaded"
-    assert client.calls == [
-        {"channel": "C1", "thread_ts": "t1", "file": str(target), "filename": "report.txt", "title": "report.txt"}
+    assert upload_calls(client) == [
+        {
+            "channel": "C1",
+            "thread_ts": "t1",
+            "file": str(target),
+            "filename": "report.txt",
+            "title": "report.txt",
+        }
     ]
 
 
 def test_upload_file_content_with_names():
     """Uploading content sends a snippet with the given filename and title."""
-    client = FakeSlackClient({"ok": True})
-    result = executor.upload_file(client, "C1", "t1", content="abc", filename="s.md", title="Snippet")
+    client = make_client({"ok": True})
+    result = executor.upload_file(
+        client,
+        "C1",
+        "t1",
+        content="abc",
+        filename="s.md",
+        # split for line length
+        title="Snippet",
+    )
     assert result == "uploaded"
-    assert client.calls == [
-        {"channel": "C1", "thread_ts": "t1", "content": "abc", "filename": "s.md", "title": "Snippet"}
+    assert upload_calls(client) == [
+        {
+            "channel": "C1",
+            "thread_ts": "t1",
+            "content": "abc",
+            "filename": "s.md",
+            "title": "Snippet",
+        }
     ]
 
 
 def test_upload_file_accepts_upload_spec():
     """An UploadSpec can be passed instead of keyword fields."""
-    client = FakeSlackClient({"ok": True})
+    client = make_client({"ok": True})
     spec = executor.UploadSpec(content="abc")
     assert executor.upload_file(client, "C1", "t1", spec) == "uploaded"
-    assert client.calls[0]["filename"] == "snippet.txt"
+    assert upload_calls(client)[0]["filename"] == "snippet.txt"
 
 
 def test_upload_file_missing_and_empty(tmp_path):
     """Missing files and requests without file or content return an error string."""
-    client = FakeSlackClient({"ok": True})
+    client = make_client({"ok": True})
     missing = str(tmp_path / "nope")
-    assert executor.upload_file(client, "C1", "t1", file_path=missing) == f"File not found: {missing}"
+    result = executor.upload_file(client, "C1", "t1", file_path=missing)
+    assert result == f"File not found: {missing}"
     assert executor.upload_file(client, "C1", "t1") == "No file path or content provided"
-    assert not client.calls
+    assert not upload_calls(client)
 
 
 def test_upload_file_api_failure_and_errors():
     """Slack API failures and client errors are returned as status strings."""
-    client = FakeSlackClient({"ok": False, "error": "invalid_auth"})
+    client = make_client({"ok": False, "error": "invalid_auth"})
     assert executor.upload_file(client, "C1", "t1", content="x") == "Upload failed: invalid_auth"
-    failing = FakeSlackClient(error=SlackApiError("boom", {"error": "boom"}))
+    failing = make_client(error=SlackApiError("boom", {"error": "boom"}))
     assert executor.upload_file(failing, "C1", "t1", content="x").startswith("Upload error: boom")
-    io_failing = FakeSlackClient(error=OSError("disk"))
+    io_failing = make_client(error=OSError("disk"))
     assert executor.upload_file(io_failing, "C1", "t1", content="x") == "Upload error: disk"
 
 
@@ -126,7 +148,8 @@ def test_create_alert_issue_builds_command(monkeypatch):
     }
     assert github.create_alert_issue("o/r", info) == (42, "https://github.com/o/r/issues/42")
     cmd = seen[0]
-    assert cmd.startswith("gh issue create --repo o/r --title '[ALERT] Disk — Disk full' --body '## Alert Details")
+    prefix = "gh issue create --repo o/r --title '[ALERT] Disk — Disk full'"
+    assert cmd.startswith(prefix + " --body '## Alert Details")
     assert "it'\\''s full" in cmd
     assert cmd.endswith("--label 'alert,severity:critical,category:storage'")
 
