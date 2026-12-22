@@ -32,7 +32,7 @@ repos:
 
   # Shell script linting
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
         args: [-e, SC2086, -e, SC1091, -e, SC2034, -e, SC2129, -S, warning]
